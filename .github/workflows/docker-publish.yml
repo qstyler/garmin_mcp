@@ -34,3 +34,11 @@ jobs:
           tags: ghcr.io/qstyler/garmin_mcp:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Notify Hooktower
+        env:
+          HOOKTOWER_WEBHOOK_URL: ${{ secrets.HOOKTOWER_WEBHOOK_URL }}
+        run: |
+          curl --fail -sS -X POST "$HOOKTOWER_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d '{"push_data":{"tag":"latest"},"repository":{"repo_name":"ghcr.io/qstyler/garmin_mcp"}}'
