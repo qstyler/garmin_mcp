@@ -602,7 +602,7 @@ By default the server communicates over **stdio**, which is what Claude Desktop,
 - `GARMIN_MCP_HOST`: bind address for HTTP transports (default `127.0.0.1`; set to `0.0.0.0` only together with `GARMIN_MCP_HTTP_TOKEN` or behind an authenticating reverse proxy)
 - `GARMIN_MCP_PORT`: bind port for HTTP transports (default `8000`)
 - `GARMIN_MCP_HTTP_TOKEN`: shared secret for the HTTP transports. When set, every request to `/mcp`, `/sse` and `/messages/` must carry `Authorization: Bearer <token>`; anything else gets `401`. `/healthz` and `/readyz` stay open for probes. See [Protecting the HTTP endpoint](#protecting-the-http-endpoint).
-- `GARMIN_MCP_STATELESS_HTTP`: set to `true` to run `streamable-http` without sessions (default `false`). The MCP SDK drops a stateful session after 30 minutes idle, so the first call after an idle gap gets `404 Session not found`; some clients (including claude.ai custom connectors) report that as a failed tool call rather than re-initializing and retrying. Stateless mode has no sessions to expire. No tool in this server depends on session state, so nothing is lost. Recommended for long-lived remote deployments.
+- `GARMIN_MCP_STATELESS_HTTP`: set to `true` to run `streamable-http` without sessions (default `false`). The MCP SDK drops a stateful session after 30 minutes idle, so the first call after an idle gap gets `404 Session not found`; some clients (including claude.ai custom connectors) report that as a failed tool call rather than re-initializing and retrying. Stateless mode has no sessions to expire. The only feature that needs a session is entering the Garmin MFA code through elicitation; `garmin_submit_mfa` works without one. Recommended for long-lived remote deployments.
 - `GARMIN_MCP_CALL_TIMEOUT`: per-request timeout in seconds for calls to Garmin (default `90`). Garmin's API occasionally stalls a single request indefinitely; without this bound the call hangs until the MCP client's own timeout fires and reports the whole server as unresponsive. On timeout the tool returns a clear, retry-able error instead. Set to `0` to disable the bound.
 
 ```bash
@@ -1082,6 +1082,12 @@ For other issues, check the Claude Desktop logs at:
 #### Understanding MFA with MCP Servers
 
 MCP servers run as background processes without direct terminal access. If your Garmin account has MFA enabled, you must authenticate once using the pre-authentication tool before the server can run.
+
+#### Entering the MFA code from your MCP client (elicitation)
+
+If the server starts with `GARMIN_EMAIL`/`GARMIN_PASSWORD` and no valid tokens, and Garmin asks for an MFA code, the server no longer fails. It waits for the code (up to 30 minutes, the code's lifetime), and the next tool call asks you for it through [MCP elicitation](https://modelcontextprotocol.io/specification/draft/client/elicitation). After you enter it, the server saves the tokens and the tool call continues. A wrong or expired code makes the next tool call start a new login, so Garmin sends a new code.
+
+Elicitation needs an MCP client that supports it and, over HTTP, a session (not `GARMIN_MCP_STATELESS_HTTP=true`). Otherwise, for example in claude.ai chat, the tool call returns an error asking the assistant to get the code from you and pass it to the `garmin_submit_mfa` tool, which is registered under every tool profile. You can also still use `garmin-mcp-auth` as below.
 
 #### Recommended: Pre-Authentication Tool
 

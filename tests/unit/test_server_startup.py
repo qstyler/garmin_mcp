@@ -17,7 +17,7 @@ def test_main_registers_tools_and_starts_stdio(monkeypatch):
     monkeypatch.delenv("GARMIN_MCP_PORT", raising=False)
     monkeypatch.delenv("GARMIN_ENABLED_TOOLS", raising=False)
     monkeypatch.delenv("GARMIN_DISABLED_TOOLS", raising=False)
-    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password, **_kwargs: Mock())
 
     def capture_run(self, **kwargs):
         tools = asyncio.run(self.list_tools())
@@ -113,7 +113,7 @@ def test_main_applies_tool_profile(monkeypatch, capsys):
     monkeypatch.delenv("GARMIN_ENABLED_TOOLS", raising=False)
     monkeypatch.delenv("GARMIN_DISABLED_TOOLS", raising=False)
     monkeypatch.setenv("GARMIN_TOOL_PROFILE", "minimal")
-    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password, **_kwargs: Mock())
 
     def capture_run(self, **kwargs):
         tools = asyncio.run(self.list_tools())
@@ -123,7 +123,8 @@ def test_main_applies_tool_profile(monkeypatch, capsys):
 
     garmin_mcp.main()
 
-    assert run_calls[0] == TOOL_PROFILES["minimal"]
+    # garmin_submit_mfa is registered under every profile (MFA fallback).
+    assert run_calls[0] == TOOL_PROFILES["minimal"] | {"garmin_submit_mfa"}
     assert "Tool profile: minimal (" in capsys.readouterr().err
 
 
@@ -135,14 +136,14 @@ def test_main_profile_composes_with_allow_and_deny_lists(monkeypatch):
     monkeypatch.setenv("GARMIN_TOOL_PROFILE", "nutrition")
     monkeypatch.setenv("GARMIN_ENABLED_TOOLS", "get_activities")
     monkeypatch.setenv("GARMIN_DISABLED_TOOLS", "delete_food_log,delete_custom_food")
-    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password, **_kwargs: Mock())
     monkeypatch.setattr(
         FastMCP, "run", lambda self, **kwargs: run_calls.append({t.name for t in asyncio.run(self.list_tools())})
     )
 
     garmin_mcp.main()
 
-    expected = (TOOL_PROFILES["nutrition"] | {"get_activities"}) - {"delete_food_log", "delete_custom_food"}
+    expected = (TOOL_PROFILES["nutrition"] | {"get_activities", "garmin_submit_mfa"}) - {"delete_food_log", "delete_custom_food"}
     assert run_calls[0] == expected
 
 

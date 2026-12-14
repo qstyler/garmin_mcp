@@ -17,7 +17,7 @@ def http_env(monkeypatch):
     for name in ("GARMIN_MCP_HOST", "GARMIN_MCP_PORT", "GARMIN_MCP_HTTP_TOKEN",
                  "GARMIN_MCP_STATELESS_HTTP", "GARMIN_ENABLED_TOOLS", "GARMIN_DISABLED_TOOLS"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password, **_kwargs: Mock())
     return monkeypatch
 
 

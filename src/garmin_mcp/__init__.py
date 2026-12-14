@@ -37,6 +37,7 @@ from garmin_mcp import workout_builders
 from garmin_mcp import courses
 from garmin_mcp import activity_analysis
 from garmin_mcp import calendar_events
+from garmin_mcp.mfa_elicitation import MfaBroker, MfaGate, register_submit_tool
 from garmin_mcp.tool_annotations import annotations_for
 from garmin_mcp.tool_profiles import resolve_tool_profile
 from garmin_mcp.write_errors import _upstream
@@ -354,6 +355,7 @@ class _PendingGarminClient:
 
     def start(self, login_fn):
         """Run ``login_fn`` on a background daemon thread; store its outcome."""
+        self._login_fn = login_fn
 
         def _worker():
             try:
@@ -383,6 +385,13 @@ class _PendingGarminClient:
 
         threading.Thread(target=_worker, name="garmin-login", daemon=True).start()
         return self
+
+    def restart(self):
+        """Run the login again after it failed (e.g. a wrong MFA code)."""
+        self._ready.clear()
+        self._client = None
+        self._login_error = None
+        return self.start(self._login_fn)
 
     def login_state(self):
         """Non-blocking login status: ``"pending"``, ``"ready"`` or ``"failed"``.
@@ -458,7 +467,9 @@ def _resolve_stateless_http() -> bool:
     an idle gap gets 404 "Session not found" and some clients (e.g. claude.ai
     connectors) surface that as a failed tool call instead of replaying it. No
     tool here relies on session state (progress, sampling, elicitation, server
-    push), so nothing is lost. Only affects the streamable-http transport.
+    push), so nothing is lost -- except asking for the Garmin MFA code through
+    elicitation (mfa_elicitation), which needs a session. Only affects the
+    streamable-http transport.
     """
     raw = os.getenv("GARMIN_MCP_STATELESS_HTTP", "").strip().lower()
     if raw in _TRUE_VALUES:
@@ -468,6 +479,10 @@ def _resolve_stateless_http() -> bool:
     raise ValueError(
         f"Invalid GARMIN_MCP_STATELESS_HTTP {raw!r}; expected true or false"
     )
+
+
+# Set by main(): an MfaGate that elicits the Garmin MFA code before a tool runs.
+_login_gate = None
 
 
 def _off_event_loop(fn):
@@ -486,6 +501,9 @@ def _off_event_loop(fn):
 
     @functools.wraps(fn)
     async def run_off_loop(*args, **kwargs):
+        # Ask for the Garmin MFA code first if login is waiting for one.
+        if _login_gate is not None:
+            await _login_gate.ensure_login()
         return await anyio.to_thread.run_sync(
             lambda: asyncio.run(fn(*args, **kwargs))
         )
@@ -566,12 +584,16 @@ class _ToolFilter:
 # ---------------------------------------------------------------------------
 
 
-def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=None):
+def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=None, mfa_provider=None):
     """Initialize Garmin API with your credentials.
 
     tokenstore, tokenstore_base64 and is_cn default to the environment
     (GARMINTOKENS, GARMINTOKENS_BASE64, GARMIN_IS_CN), read when this runs.
+    mfa_provider returns the MFA code when Garmin asks for one; it defaults
+    to get_mfa, which fails and points at garmin-mcp-auth.
     """
+    if mfa_provider is None:
+        mfa_provider = get_mfa
     if tokenstore is None:
         tokenstore = token_utils.get_token_path()
     if tokenstore_base64 is None:
@@ -642,7 +664,7 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
         )
         try:
             garmin = Garmin(
-                email=email, password=password, is_cn=is_cn, prompt_mfa=get_mfa, return_on_mfa=True
+                email=email, password=password, is_cn=is_cn, prompt_mfa=mfa_provider, return_on_mfa=True
             )
             # sys.stdout is a _ThreadFilteredStream (installed in main());
             # any stray progress output from this call is already discarded
@@ -652,7 +674,7 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
             # the same tokens that just failed instead of using the password.
             result1, result2 = garmin.client.login(email, password, return_on_mfa=True)
             if result1 == "needs_mfa":
-                mfa_code = get_mfa()
+                mfa_code = mfa_provider()
                 garmin.resume_login(result2, mfa_code)
             # Save Oauth1 and Oauth2 token files to directory for next login
             garmin.client.dump(tokenstore)
@@ -780,8 +802,19 @@ def main():
     # invoked. 90s comfortably covers a normal slow login while still
     # failing well before a client's own initialize timeout would matter
     # again on a later call.
+    # If Garmin asks for an MFA code, the login thread waits for it and the
+    # next tool call asks the user through MCP elicitation (mfa_elicitation).
+    global _login_gate
+    mfa_broker = MfaBroker()
     pending_client = _PendingGarminClient(timeout=90.0)
-    pending_client.start(lambda: init_api(email, password))
+    pending_client.start(
+        lambda: init_api(email, password, mfa_provider=mfa_broker.request_code)
+    )
+    _login_gate = MfaGate(
+        pending_client,
+        mfa_broker,
+        stateless_http=stateless_http and transport == "streamable-http",
+    )
     garmin_client = _GarminProxy(pending_client)
 
     # Configure all modules with the Garmin client
@@ -842,6 +875,9 @@ def main():
     app = courses.register_tools(app)
     app = activity_analysis.register_tools(app)
     app = calendar_events.register_tools(app)
+
+    # Lets clients without elicitation pass the Garmin MFA code (always on).
+    register_submit_tool(fastmcp, _login_gate)
 
     # Register resources (workout templates)
     app = workout_templates.register_resources(app)
