@@ -31,3 +31,4 @@ jobs:
     needs: sync
     if: needs.sync.outputs.merge_type != 'none'
     uses: ./.github/workflows/docker-publish.yml
+    secrets: inherit
