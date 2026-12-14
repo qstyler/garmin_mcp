@@ -123,7 +123,8 @@ def test_main_applies_tool_profile(monkeypatch, capsys):
 
     garmin_mcp.main()
 
-    assert run_calls[0] == TOOL_PROFILES["minimal"]
+    # garmin_submit_mfa is registered under every profile (MFA fallback).
+    assert run_calls[0] == TOOL_PROFILES["minimal"] | {"garmin_submit_mfa"}
     assert "Tool profile: minimal (" in capsys.readouterr().err
 
 
@@ -142,7 +143,7 @@ def test_main_profile_composes_with_allow_and_deny_lists(monkeypatch):
 
     garmin_mcp.main()
 
-    expected = (TOOL_PROFILES["nutrition"] | {"get_activities"}) - {"delete_food_log", "delete_custom_food"}
+    expected = (TOOL_PROFILES["nutrition"] | {"get_activities", "garmin_submit_mfa"}) - {"delete_food_log", "delete_custom_food"}
     assert run_calls[0] == expected
 
 

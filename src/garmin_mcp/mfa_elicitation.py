@@ -5,8 +5,9 @@ password on a background thread. If Garmin then asks for an MFA code, that
 thread waits on an ``MfaBroker`` instead of failing. The next tool call goes
 through ``MfaGate``, which asks the user for the code with MCP elicitation
 (form mode), hands it to the login thread, and runs the tool once login is
-done. Clients without elicitation support get an error that points at
-``garmin-mcp-auth``.
+done. Clients that cannot answer elicitation (e.g. claude.ai chat with the
+1.x SDK, or stateless Streamable HTTP) get an error asking the assistant to
+collect the code from the user and pass it to the ``garmin_submit_mfa`` tool.
 """
 
 import asyncio
@@ -18,6 +19,14 @@ from mcp import types
 from mcp.server.elicitation import AcceptedElicitation, elicit_with_validation
 from mcp.server.lowlevel.server import request_ctx
 from pydantic import BaseModel, Field
+
+SUBMIT_TOOL_NAME = "garmin_submit_mfa"
+
+ASK_FOR_CODE = (
+    "Garmin Connect needs an MFA security code to finish signing in; Garmin "
+    "has sent it to the user by email or SMS. Ask the user for the code, call "
+    f"{SUBMIT_TOOL_NAME} with it, then retry this request."
+)
 
 ELICITATION_MESSAGE = (
     "Garmin Connect needs a security code to finish signing in. "
@@ -91,6 +100,59 @@ class MfaGate:
                 return
             await asyncio.sleep(self._poll)
 
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    def _restart_if_mfa_failed(self) -> bool:
+        """Start a new login if the last one failed at the MFA step."""
+        if self._pending.login_state() == "failed" and self._broker.attempted:
+            # Wrong or expired code: log in again, so Garmin sends a new code.
+            self._broker.attempted = False
+            self._pending.restart()
+            return True
+        return False
+
+    async def submit_code(self, code: str) -> str:
+        """Body of the garmin_submit_mfa tool."""
+        code = code.strip()
+        if not code:
+            raise RuntimeError("The MFA code is empty.")
+        async with self._get_lock():
+            if self._pending.login_state() == "ready":
+                return "Already signed in to Garmin Connect; no MFA code is needed."
+            if self._restart_if_mfa_failed():
+                await self._settle(stop_on_code_request=True)
+                if self._broker.needs_code():
+                    raise RuntimeError(
+                        "The previous Garmin login attempt had expired or failed, so "
+                        "Garmin has just sent a new code. Ask the user for the new "
+                        f"code and call {SUBMIT_TOOL_NAME} again."
+                    )
+            else:
+                await self._settle(stop_on_code_request=True)
+            if not self._broker.needs_code():
+                state = self._pending.login_state()
+                if state == "ready":
+                    return "Signed in to Garmin Connect; no MFA code was needed."
+                if state == "pending":
+                    raise RuntimeError("Garmin login is still in progress; try again shortly.")
+                raise RuntimeError(
+                    "Garmin login failed before asking for an MFA code. "
+                    "Run 'garmin-mcp-auth', then restart the server."
+                )
+            self._broker.submit(code)
+            await self._settle(stop_on_code_request=False)
+            state = self._pending.login_state()
+            if state == "ready":
+                return "Signed in to Garmin Connect. Retry the original request."
+            if state == "pending":
+                raise RuntimeError("Garmin login is still finishing; try again shortly.")
+            raise RuntimeError(
+                "Garmin rejected the MFA code. Call any Garmin tool to get a new code."
+            )
+
     async def ensure_login(self) -> None:
         if self._pending.login_state() == "ready":
             return
@@ -98,31 +160,16 @@ class MfaGate:
             ctx = request_ctx.get()
         except LookupError:
             return
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        async with self._lock:
-            if self._pending.login_state() == "failed" and self._broker.attempted:
-                # The last attempt failed at the MFA step (wrong or expired
-                # code): log in again, which makes Garmin send a new code.
-                self._broker.attempted = False
-                self._pending.restart()
+        async with self._get_lock():
+            self._restart_if_mfa_failed()
             await self._settle(stop_on_code_request=True)
             if not self._broker.needs_code():
                 return
-            if self._stateless_http:
-                raise RuntimeError(
-                    "Garmin needs an MFA code, but elicitation does not work with "
-                    "GARMIN_MCP_STATELESS_HTTP=true. Set it to false, or run "
-                    "'garmin-mcp-auth', then restart the server."
-                )
-            supported = ctx.session.check_client_capability(
+            supported = not self._stateless_http and ctx.session.check_client_capability(
                 types.ClientCapabilities(elicitation=types.ElicitationCapability())
             )
             if not supported:
-                raise RuntimeError(
-                    "Garmin needs an MFA code, but this MCP client does not support "
-                    "elicitation. Run 'garmin-mcp-auth', then restart the server."
-                )
+                raise RuntimeError(ASK_FOR_CODE)
             result = await elicit_with_validation(
                 session=ctx.session,
                 message=ELICITATION_MESSAGE,
@@ -131,7 +178,8 @@ class MfaGate:
             )
             if not isinstance(result, AcceptedElicitation) or not result.data.code.strip():
                 raise RuntimeError(
-                    "Garmin MFA code was not provided. Call the tool again to enter it."
+                    "Garmin MFA code was not provided. Call the tool again to enter "
+                    f"it, or pass it to {SUBMIT_TOOL_NAME}."
                 )
             self._broker.submit(result.data.code.strip())
             await self._settle(stop_on_code_request=False)
@@ -139,3 +187,35 @@ class MfaGate:
                 raise RuntimeError(
                     "Garmin rejected the MFA code. Call the tool again to get a new code."
                 )
+
+
+def register_submit_tool(fastmcp, gate):
+    """Register garmin_submit_mfa on the raw FastMCP app.
+
+    Registered outside the tool filter and the MFA gate: it must exist under
+    every tool profile, and running the gate first would elicit the very code
+    this tool is passing in.
+    """
+
+    @fastmcp.tool(
+        name=SUBMIT_TOOL_NAME,
+        structured_output=False,
+        annotations=types.ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=True,
+        ),
+    )
+    async def garmin_submit_mfa(code: str) -> str:
+        """Finish the Garmin Connect sign-in with the MFA security code.
+
+        Call this only after a Garmin tool reported that an MFA code is needed.
+        Ask the user for the code Garmin sent by email or SMS; never guess it.
+
+        Args:
+            code: The security code from Garmin, as the user typed it
+        """
+        return await gate.submit_code(code)
+
+    return fastmcp

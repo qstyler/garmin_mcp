@@ -10,7 +10,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 import garmin_mcp
 from garmin_mcp import _PendingGarminClient, _ToolFilter
-from garmin_mcp.mfa_elicitation import MfaBroker, MfaGate
+from garmin_mcp.mfa_elicitation import MfaBroker, MfaGate, register_submit_tool
 
 
 def _login_needing_mfa(broker, accepted_code="123456", client=None):
@@ -28,6 +28,7 @@ def _login_needing_mfa(broker, accepted_code="123456", client=None):
 
 def _app_with_tool(client_holder):
     app = _ToolFilter(FastMCP("mfa-test"), set(), set())
+    register_submit_tool(app._app, garmin_mcp._login_gate)
 
     @app.tool()
     async def get_full_name() -> str:
@@ -120,18 +121,84 @@ async def test_wrong_code_restarts_login_on_next_call(gate_setup):
     assert calls["codes"] == ["000000", "123456"]
 
 
-async def test_client_without_elicitation_gets_auth_cli_hint(gate_setup):
+async def test_client_without_elicitation_uses_submit_tool(gate_setup):
     broker, pending, real = gate_setup
-    login, _ = _login_needing_mfa(broker, client=real)
+    login, calls = _login_needing_mfa(broker, client=real)
     pending.start(login)
     app = _app_with_tool(pending)
 
     async with create_connected_server_and_client_session(app._app) as session:
+        first = await session.call_tool("get_full_name", {})
+        submitted = await session.call_tool("garmin_submit_mfa", {"code": "123456"})
+        second = await session.call_tool("get_full_name", {})
+
+    assert first.isError and "garmin_submit_mfa" in first.content[0].text
+    assert not submitted.isError and "Signed in" in submitted.content[0].text
+    assert second.content[0].text == "Alice"
+    assert calls["codes"] == ["123456"]
+
+
+async def test_submit_tool_wrong_code_then_new_code(gate_setup):
+    broker, pending, real = gate_setup
+    login, calls = _login_needing_mfa(broker, client=real)
+    pending.start(login)
+    app = _app_with_tool(pending)
+
+    async with create_connected_server_and_client_session(app._app) as session:
+        wrong = await session.call_tool("garmin_submit_mfa", {"code": "000000"})
+        retry = await session.call_tool("get_full_name", {})
+        right = await session.call_tool("garmin_submit_mfa", {"code": "123456"})
+        done = await session.call_tool("get_full_name", {})
+
+    assert wrong.isError and "rejected" in wrong.content[0].text
+    assert retry.isError and "garmin_submit_mfa" in retry.content[0].text
+    assert not right.isError
+    assert done.content[0].text == "Alice"
+    assert calls["count"] == 2
+
+
+async def test_submit_tool_after_expired_login_asks_for_new_code(gate_setup):
+    broker, pending, real = gate_setup
+    login, calls = _login_needing_mfa(broker, client=real)
+    pending.start(login)
+    app = _app_with_tool(pending)
+
+    async with create_connected_server_and_client_session(app._app) as session:
+        await session.call_tool("garmin_submit_mfa", {"code": "000000"})
+        stale = await session.call_tool("garmin_submit_mfa", {"code": "111111"})
+        right = await session.call_tool("garmin_submit_mfa", {"code": "123456"})
+
+    assert stale.isError and "new code" in stale.content[0].text
+    assert not right.isError
+    assert calls["codes"] == ["000000", "123456"]
+
+
+async def test_submit_tool_when_already_signed_in(gate_setup):
+    _, pending, real = gate_setup
+    pending.start(lambda: real)
+    app = _app_with_tool(pending)
+
+    async with create_connected_server_and_client_session(app._app) as session:
+        await session.call_tool("get_full_name", {})
+        result = await session.call_tool("garmin_submit_mfa", {"code": "123456"})
+
+    assert not result.isError and "Already signed in" in result.content[0].text
+
+
+async def test_cancelled_elicitation_points_at_submit_tool(gate_setup):
+    broker, pending, real = gate_setup
+    login, _ = _login_needing_mfa(broker, client=real)
+    pending.start(login)
+    app = _app_with_tool(pending)
+    callback, _ = _elicitation([types.ElicitResult(action="cancel")])
+
+    async with create_connected_server_and_client_session(
+        app._app, elicitation_callback=callback
+    ) as session:
         result = await session.call_tool("get_full_name", {})
 
-    assert result.isError
-    assert "garmin-mcp-auth" in result.content[0].text
-    broker.submit("stop")  # release the waiting login thread
+    assert result.isError and "garmin_submit_mfa" in result.content[0].text
+    broker.submit("stop")
 
 
 async def test_no_elicitation_when_login_needs_no_code(gate_setup):
@@ -180,7 +247,7 @@ def test_init_api_uses_mfa_provider(monkeypatch, tmp_path):
     assert result is second
 
 
-async def test_stateless_http_reports_error_instead_of_hanging(monkeypatch):
+async def test_stateless_http_skips_elicitation(monkeypatch):
     broker = MfaBroker(wait_timeout=5)
     pending = _PendingGarminClient(timeout=5)
     gate = MfaGate(pending, broker, settle_timeout=5, poll=0.01, stateless_http=True)
@@ -195,6 +262,6 @@ async def test_stateless_http_reports_error_instead_of_hanging(monkeypatch):
     ) as session:
         result = await session.call_tool("get_full_name", {})
 
-    assert result.isError and "GARMIN_MCP_STATELESS_HTTP" in result.content[0].text
+    assert result.isError and "garmin_submit_mfa" in result.content[0].text
     assert asked == []
     broker.submit("stop")
