@@ -684,6 +684,14 @@
       "description": "Update an existing custom food in the user's Garmin nutrition library"
     },
     {
+      "name": "update_workout",
+      "description": "Edit an existing workout in place (any sport type)"
+    },
+    {
+      "name": "update_workout_with_builder",
+      "description": "Rebuild an existing workout in place with a create_* builder"
+    },
+    {
       "name": "upload_course",
       "description": "Upload a GPX file as a Garmin Connect Course."
     },

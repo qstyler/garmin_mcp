@@ -168,6 +168,9 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "create_walk_run_workout",
         "create_z2_walk_workout",
         "schedule_week",
+        # workout_update
+        "update_workout",
+        "update_workout_with_builder",
         # calendar_events
         "get_calendar_events",
     }
