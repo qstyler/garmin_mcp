@@ -17,7 +17,7 @@ def test_main_registers_tools_and_starts_stdio(monkeypatch):
     monkeypatch.delenv("GARMIN_MCP_PORT", raising=False)
     monkeypatch.delenv("GARMIN_ENABLED_TOOLS", raising=False)
     monkeypatch.delenv("GARMIN_DISABLED_TOOLS", raising=False)
-    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password, **_kwargs: Mock())
 
     def capture_run(self, **kwargs):
         tools = asyncio.run(self.list_tools())
@@ -113,7 +113,7 @@ def test_main_applies_tool_profile(monkeypatch, capsys):
     monkeypatch.delenv("GARMIN_ENABLED_TOOLS", raising=False)
     monkeypatch.delenv("GARMIN_DISABLED_TOOLS", raising=False)
     monkeypatch.setenv("GARMIN_TOOL_PROFILE", "minimal")
-    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password, **_kwargs: Mock())
 
     def capture_run(self, **kwargs):
         tools = asyncio.run(self.list_tools())
@@ -135,7 +135,7 @@ def test_main_profile_composes_with_allow_and_deny_lists(monkeypatch):
     monkeypatch.setenv("GARMIN_TOOL_PROFILE", "nutrition")
     monkeypatch.setenv("GARMIN_ENABLED_TOOLS", "get_activities")
     monkeypatch.setenv("GARMIN_DISABLED_TOOLS", "delete_food_log,delete_custom_food")
-    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password, **_kwargs: Mock())
     monkeypatch.setattr(
         FastMCP, "run", lambda self, **kwargs: run_calls.append({t.name for t in asyncio.run(self.list_tools())})
     )
