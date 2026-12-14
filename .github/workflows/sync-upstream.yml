@@ -7,13 +7,27 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   sync:
     if: github.repository == 'qstyler/garmin_mcp'
     runs-on: ubuntu-latest
+    outputs:
+      merge_type: ${{ steps.merge.outputs.merge_type }}
     steps:
       - name: Merge upstream into main
+        id: merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh api -X POST repos/${{ github.repository }}/merge-upstream -f branch=main
+        run: |
+          merge_type=$(gh api -X POST repos/${{ github.repository }}/merge-upstream -f branch=main --jq '.merge_type')
+          echo "merge_type=$merge_type"
+          echo "merge_type=$merge_type" >> "$GITHUB_OUTPUT"
+
+  # Pushes made with GITHUB_TOKEN do not trigger on:push workflows,
+  # so the image is built from here when main changed.
+  publish:
+    needs: sync
+    if: needs.sync.outputs.merge_type != 'none'
+    uses: ./.github/workflows/docker-publish.yml
