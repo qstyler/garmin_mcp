@@ -37,6 +37,7 @@ from garmin_mcp import workout_builders
 from garmin_mcp import courses
 from garmin_mcp import activity_analysis
 from garmin_mcp import calendar_events
+from garmin_mcp import workout_update
 from garmin_mcp.mfa_elicitation import MfaBroker, MfaGate, register_submit_tool
 from garmin_mcp.tool_annotations import annotations_for
 from garmin_mcp.tool_profiles import resolve_tool_profile
@@ -834,6 +835,7 @@ def main():
     courses.configure(garmin_client)
     activity_analysis.configure(garmin_client)
     calendar_events.configure(garmin_client)
+    workout_update.configure(garmin_client)
 
     # Create the MCP app, wrapped so the env-var filter can drop tools.
     # host/port only matter for the HTTP transports; stdio ignores them.
@@ -875,6 +877,7 @@ def main():
     app = courses.register_tools(app)
     app = activity_analysis.register_tools(app)
     app = calendar_events.register_tools(app)
+    app = workout_update.register_tools(app)
 
     # Lets clients without elicitation pass the Garmin MFA code (always on).
     register_submit_tool(fastmcp, _login_gate)
