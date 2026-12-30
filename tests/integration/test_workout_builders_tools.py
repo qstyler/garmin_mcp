@@ -612,3 +612,81 @@ async def test_schedule_week_warns_when_duplicate_check_fails(
     entry = json.loads(result[0][0].text)["scheduled"][0]
     assert entry["status"] == "scheduled"
     assert "upstream timeout" in entry["warning"]
+
+
+# --- update_workout_with_builder ---------------------------------------------
+
+_SWIM_STEP = {
+    "type": "ExecutableStepDTO",
+    "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
+    "endCondition": {"conditionTypeId": 3, "conditionTypeKey": "distance"},
+    "endConditionValue": 400,
+}
+
+
+async def _update_with_builder(app, builder, params, workout_id=555):
+    args = {"workout_id": workout_id, "builder": builder, "params": params}
+    result = await app.call_tool("update_workout_with_builder", args)
+    return json.loads(result[0][0].text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("builder,create_tool,params", [
+    ("run", "create_run_workout",
+     {"name": "Easy", "run_seconds": 1800, "warmup_min": 5, "cooldown_min": 5}),
+    ("run_interval", "create_run_interval_workout",
+     {"name": "Int", "repeats": 3, "rep_seconds": 300, "recovery_seconds": 120,
+      "warmup_min": 10, "cooldown_min": 5}),
+    ("walk_run", "create_walk_run_workout",
+     {"name": "WR", "run_seconds": 60, "walk_seconds": 60, "repeats": 5,
+      "warmup_min": 5, "cooldown_min": 5}),
+    ("z2_walk", "create_z2_walk_workout",
+     {"name": "Walk", "duration_min": 40, "hr_min": 110, "hr_max": 130}),
+    ("strength", "create_strength_workout",
+     {"name": "Gym", "exercises": [{"name": "Squat", "sets": 3, "reps": 8, "rest_seconds": 60}]}),
+    ("swim", "create_swim_workout", {"name": "Pool", "steps": [_SWIM_STEP]}),
+])
+async def test_update_with_builder_sends_what_the_create_tool_uploads(
+    app_with_builders, mock_garmin_client, builder, create_tool, params
+):
+    mock_garmin_client.upload_workout.return_value = {"workoutId": 1}
+    await app_with_builders.call_tool(create_tool, params)
+    created = mock_garmin_client.upload_workout.call_args.args[0]
+    mock_garmin_client.upload_workout.reset_mock()
+
+    data = await _update_with_builder(app_with_builders, builder, params)
+
+    assert data == {"status": "success", "workout_id": 555, "name": params["name"]}
+    mock_garmin_client.update_workout.assert_called_once_with(555, created)
+    mock_garmin_client.upload_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workout_id,params,message", [
+    (555, {"name": "x"}, "run_seconds"),
+    (555, {"name": "x", "run_seconds": 60, "warmup_min": 0, "cooldown_min": 0, "pace": 5}, "pace"),
+    (555, {"name": "x", "run_seconds": 0, "warmup_min": 0, "cooldown_min": 0}, "run_seconds"),
+    (0, {"name": "x", "run_seconds": 60, "warmup_min": 0, "cooldown_min": 0}, "workout_id"),
+])
+async def test_update_with_builder_rejects_bad_input_before_sending(
+    app_with_builders, mock_garmin_client, workout_id, params, message
+):
+    data = await _update_with_builder(app_with_builders, "run", params, workout_id)
+
+    assert data["status"] == "error"
+    assert message in data["message"]
+    assert data["write_committed"] is False
+    mock_garmin_client.update_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_with_builder_api_error(app_with_builders, mock_garmin_client):
+    mock_garmin_client.update_workout.side_effect = GarminConnectConnectionError(
+        "API Error 404 - Not found"
+    )
+    params = {"name": "x", "run_seconds": 60, "warmup_min": 0, "cooldown_min": 0}
+    data = await _update_with_builder(app_with_builders, "run", params)
+
+    assert data["status"] == "error"
+    assert data["upstream_status"] == 404
+    assert data["write_committed"] is False

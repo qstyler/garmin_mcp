@@ -143,6 +143,7 @@ NOT_ADDRESSES = {
     ("update_custom_food", "brand_name"),
     ("update_custom_food", "food_name"),
     ("update_custom_food", "serving_unit"),
+    ("update_workout_with_builder", "builder"),
     ("upload_course", "activity_type"),
     ("upload_course", "course_name"),
     ("upload_course", "description"),

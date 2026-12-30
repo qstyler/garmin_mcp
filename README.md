@@ -25,7 +25,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **187 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **188 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (24 tools) - includes write tools for type, description, event type, perceived effort, feel, pool-swim length count, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
@@ -39,7 +39,7 @@ This MCP server registers **187 tools** across 18 functional modules using [pyth
 - ✅ Women's Health (3 tools)
 - ✅ ECG (2 tools) - ECG App recordings: rhythm classification, average HR, symptoms, and the single-lead waveform
 - ✅ User Profile (6 tools)
-- ✅ High-Level Workout Builders (8 tools) - preview, create and schedule workouts without writing JSON
+- ✅ High-Level Workout Builders (9 tools) - preview, create, rebuild and schedule workouts without writing JSON
 - ✅ Courses (6 tools) - list / get details / upload GPX as course / download GPX / delete course / set course privacy (public/private)
 - ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
@@ -190,7 +190,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 187 tools by default, which is a lot of context for an
+This server registers 188 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -349,6 +349,22 @@ categories — anything else, including `OTHER` and `UNASSIGNED`, is rejected wi
 ```
 
 Returns: `{"status": "success", "workout_id": 1234567890, ...}`
+
+### `update_workout_with_builder`
+
+Rebuilds an existing workout with one of the builders above, keeping its ID and calendar dates.
+The whole workout is replaced. `builder` is `run`, `run_interval`, `walk_run`, `z2_walk`,
+`strength` or `swim`; `params` are the arguments of the matching `create_*` tool.
+
+```json
+{
+  "workout_id": 1234567890,
+  "builder": "z2_walk",
+  "params": {"name": "Z2 Walk 60m", "duration_min": 60, "hr_min": 110, "hr_max": 130}
+}
+```
+
+Returns: `{"status": "success", "workout_id": 1234567890, "name": "Z2 Walk 60m"}`
 
 ### `schedule_week`
 

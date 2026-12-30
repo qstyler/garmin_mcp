@@ -4,8 +4,12 @@ High-level workout builders for Garmin Connect MCP Server.
 These tools construct the internal Garmin Connect JSON internally and delegate
 to the existing upload_workout / schedule_workout endpoints.
 """
+import inspect
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
+
+from garmin_mcp.workouts import _require_positive_id
+from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -542,6 +546,25 @@ def build_strength_json(
     }
 
 
+def _build_with(builder: str, params: Dict[str, Any]) -> dict:
+    """Build workout JSON with the builder behind the matching create_* tool."""
+    from garmin_mcp.swimming import build_swim_json
+    builders = {
+        "run": build_run_json,
+        "run_interval": build_run_interval_json,
+        "walk_run": build_walk_run_json,
+        "z2_walk": build_z2_walk_json,
+        "strength": build_strength_json,
+        "swim": build_swim_json,
+    }
+    build = builders[builder]
+    try:
+        inspect.signature(build).bind(**params)
+    except TypeError as e:
+        raise ValueError(f"params for builder {builder!r}: {e}") from e
+    return build(**params)
+
+
 # =============================================================================
 # MCP TOOLS
 # =============================================================================
@@ -866,6 +889,56 @@ def register_tools(app):
             return json.dumps(result, indent=2)
         except Exception as e:
             return f"Error creating strength workout: {str(e)}"
+
+    @app.tool()
+    async def update_workout_with_builder(
+        workout_id: int,
+        builder: Literal["run", "run_interval", "walk_run", "z2_walk", "strength", "swim"],
+        params: Dict[str, Any],
+    ) -> str:
+        """Rebuild an existing workout with a create_* builder, keeping its ID and calendar dates
+
+        Builds the workout exactly like the matching create tool, then saves it
+        over the existing one. The whole workout is replaced: name, description,
+        sport and all steps. To change only part of a workout, use update_workout.
+
+        builder -> tool whose arguments go in params:
+        - "run" -> create_run_workout
+        - "run_interval" -> create_run_interval_workout
+        - "walk_run" -> create_walk_run_workout
+        - "z2_walk" -> create_z2_walk_workout
+        - "strength" -> create_strength_workout
+        - "swim" -> create_swim_workout
+
+        Example: builder="run", params={"name": "Easy 40", "run_seconds": 2400,
+        "warmup_min": 5, "cooldown_min": 5, "hr_zone": "Z2"}
+
+        Args:
+            workout_id: ID of the workout to rebuild (from get_workouts)
+            builder: Which create_* builder to use
+            params: Arguments of that create_* tool
+        """
+        tracker = WriteTracker(
+            "update_workout_with_builder",
+            "Error updating workout",
+            check_with="get_workout_by_id",
+        )
+        try:
+            _require_positive_id(workout_id, "workout_id")
+            workout_json = _build_with(builder, params)
+            tracker.sending()
+            garmin_client.update_workout(workout_id, workout_json)
+            tracker.committed()
+            return json.dumps(
+                {
+                    "status": "success",
+                    "workout_id": workout_id,
+                    "name": workout_json["workoutName"],
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return tracker.error(e)
 
     @app.tool()
     async def schedule_week(week: List[Dict[str, Any]]) -> str:

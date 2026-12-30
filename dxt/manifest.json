@@ -796,6 +796,10 @@
       "description": "Replace a workout in the library, keeping its ID and calendar dates"
     },
     {
+      "name": "update_workout_with_builder",
+      "description": "Rebuild an existing workout with a create_* builder, keeping its ID and calendar dates"
+    },
+    {
       "name": "upload_course",
       "description": "Upload a GPX file as a Garmin Connect Course."
     },

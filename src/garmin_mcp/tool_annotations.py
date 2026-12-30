@@ -90,6 +90,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "update_custom_food",
         "update_jet_lag_trip",
         "update_workout",
+        "update_workout_with_builder",
     }
 )
 
@@ -143,6 +144,7 @@ IDEMPOTENT_TOOLS = frozenset(
         "update_custom_food",
         "update_jet_lag_trip",
         "update_workout",
+        "update_workout_with_builder",
     }
 )
 
